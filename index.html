@@ -620,8 +620,9 @@ window.__rear = (back = 1.2) => { let L; carRef.traverse(o => { if (o.isMesh && 
 controls.addEventListener('start', () => controls.autoRotate = false);
 // embed mode (?embed): inside an iframe on another site, don't hijack page scroll and hide the loading text
 const EMBED = new URLSearchParams(location.search).has('embed');
-if (EMBED) { controls.enableZoom = false; document.documentElement.classList.add('embed');
-  camera.position.multiplyScalar(0.58); camera.position.y = 1.5; controls.minDistance = 2; controls.update(); }   // closer framing so the car fills a small tile
+if (EMBED) { controls.enableZoom = false; document.documentElement.classList.add('embed'); fitEmbed(); }
+// embed: keep a fixed horizontal field of view so the car fills the tile's width whatever its shape
+function fitEmbed() { if (!EMBED) return; const H = THREE.MathUtils.degToRad(27); camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(H / 2) / camera.aspect)); camera.updateProjectionMatrix(); }
 const bgBtn = document.createElement('button');   // background toggle button removed from the page; still used once to switch to white
 bgBtn.addEventListener('click', () => {
   const light = document.body.classList.toggle('light');
@@ -836,7 +837,7 @@ setRunning();
 window.__poster = async () => { renderer.setSize(1600, 900, false); camera.aspect = 16 / 9; camera.updateProjectionMatrix(); renderer.render(scene, camera);
   const blob = await new Promise(r => renderer.domElement.toBlob(r, 'image/webp', 0.85)); await fetch('/__bake/poster.webp', { method: 'POST', body: blob });
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); return (blob.size / 1e3).toFixed(0) + 'KB'; };
-addEventListener('resize', () => { camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+addEventListener('resize', () => { camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); fitEmbed(); renderer.setSize(innerWidth, innerHeight); });
 </script>
 </body>
 </html>

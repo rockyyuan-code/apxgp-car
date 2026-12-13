@@ -620,7 +620,8 @@ window.__rear = (back = 1.2) => { let L; carRef.traverse(o => { if (o.isMesh && 
 controls.addEventListener('start', () => controls.autoRotate = false);
 // embed mode (?embed): inside an iframe on another site, don't hijack page scroll and hide the loading text
 const EMBED = new URLSearchParams(location.search).has('embed');
-if (EMBED) { controls.enableZoom = false; document.documentElement.classList.add('embed'); }
+if (EMBED) { controls.enableZoom = false; document.documentElement.classList.add('embed');
+  camera.position.multiplyScalar(0.58); camera.position.y = 1.5; controls.minDistance = 2; controls.update(); }   // closer framing so the car fills a small tile
 const bgBtn = document.createElement('button');   // background toggle button removed from the page; still used once to switch to white
 bgBtn.addEventListener('click', () => {
   const light = document.body.classList.toggle('light');

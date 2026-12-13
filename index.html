@@ -1,0 +1,841 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>APXGP</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden;background:#000;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Helvetica Neue",Helvetica,Arial,sans-serif}
+  #stage{position:fixed;inset:0} #stage canvas{display:block;width:100%;height:100%;cursor:grab}
+  #stage canvas:active{cursor:grabbing}
+  #loader{position:fixed;inset:0;z-index:5;background:#fff url(assets/baked/poster.webp) center/auto 100% no-repeat;display:grid;place-items:center;color:#8a8780;font-size:12px;letter-spacing:.12em;transition:opacity .8s}
+  #loader.done{opacity:0;pointer-events:none}
+  .bar{width:240px;height:2px;background:rgba(243,239,230,.12);margin-top:12px}.bar i{display:block;height:100%;width:0;background:#c9a66b}
+  body.light{background:#fff}
+  html.embed #loader{color:transparent} html.embed #loader *{opacity:0}
+  #campanel{position:fixed;left:16px;bottom:16px;z-index:6;font:11px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Helvetica Neue",Helvetica,Arial,sans-serif;color:#111;background:rgba(255,255,255,.88);
+    border:1px solid rgba(0,0,0,.12);border-radius:10px;padding:10px 12px;min-width:230px;backdrop-filter:blur(6px)}
+  body:not(.light) #campanel{color:#eee;background:rgba(20,20,22,.85);border-color:rgba(255,255,255,.12)}
+  #campanel b{font-weight:600;letter-spacing:.08em;font-size:10px;opacity:.6}
+  #campanel button{margin-top:8px;padding:6px 10px;border-radius:7px;border:1px solid currentColor;background:transparent;color:inherit;font:inherit;cursor:pointer}
+  #carbtn{position:fixed;top:62px;right:20px;z-index:4;padding:10px 18px;border-radius:99px;border:1px solid rgba(0,0,0,.2);
+    background:#fff;color:#000;font:600 12px/1 -apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:.12em;cursor:pointer;transition:all .3s}
+  body:not(.light) #carbtn{background:#111;color:#fff;border-color:rgba(255,255,255,.3)}
+</style>
+</head>
+<body>
+<div id="loader"><div style="position:absolute;bottom:22px;left:0;right:0;text-align:center;color:#999">LOADING <span id="pct">0%</span><div class="bar" style="margin:8px auto 0"><i id="bar"></i></div></div></div>
+<div id="stage"></div>
+<div id="campanel" style="display:none"><b>CAMERA</b><div id="camvals">–</div><button id="camcopy">Copy view</button></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+/* ---------- renderer ---------- */
+const stage = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({ antialias:true, powerPreference:'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, matchMedia('(pointer: coarse)').matches ? 1.5 : 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = false;   // real-time shadows unused (no receiver); contact shadow is baked instead
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000000);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.7;
+
+const camera = new THREE.PerspectiveCamera(32, innerWidth/innerHeight, 0.05, 100);
+
+/* lights */
+const key = new THREE.DirectionalLight(0xffffff, 3.6);
+key.position.set(1.5, 9, 2); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left:-4, right:4, top:4, bottom:-4, near:1, far:20 });
+key.shadow.bias = -0.0004;
+scene.add(key);
+const rim = new THREE.DirectionalLight(0xfff4e6, 1.2); rim.position.set(-5, 2.5, -4); scene.add(rim);
+const fill = new THREE.DirectionalLight(0xdfe8ff, 0.9); fill.position.set(-3, 1, 5); scene.add(fill);
+
+/* ---------- load car ---------- */
+// Blender procedural carbon + glass don't survive GLB export (they arrive as plain white) — rebuild them.
+function carbonTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
+  const n = 8, s = 256 / n;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const twill = ((x + y) >> 1) % 2 === 0;         // 2x2 twill pattern
+    const grad = twill ? g.createLinearGradient(x*s, 0, x*s+s, 0) : g.createLinearGradient(0, y*s, 0, y*s+s);
+    grad.addColorStop(0, '#050506'); grad.addColorStop(.5, '#2b2c30'); grad.addColorStop(1, '#050506');
+    g.fillStyle = grad; g.fillRect(x*s, y*s, s, s);
+  }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(40, 40);
+  t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const carbonMat = new THREE.MeshPhysicalMaterial({ map: carbonTexture(), roughness: 0.42, metalness: 0.15, envMapIntensity: 0.8 });
+const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x111215, roughness: 0.05, metalness: 0, transparent: true, opacity: 0.45, clearcoat: 1 });
+carbonMat.side = THREE.DoubleSide;
+const redLightMat = new THREE.MeshStandardMaterial({ color: 0x8a0000, emissive: 0x900000, emissiveIntensity: 1, toneMapped: false, side: THREE.DoubleSide });
+function degold(tex) {
+  // V3: gold -> brushed silver. Builds a recoloured base map plus a metal/roughness map (G = roughness, B = metalness).
+  const img = tex.image, W = img.width, H = img.height;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+  const d = g.getImageData(0, 0, W, H), a = d.data;
+  const mc = document.createElement('canvas'); mc.width = W; mc.height = H;
+  const mg = mc.getContext('2d'), md = mg.createImageData(W, H), m = md.data;
+  // brushed grain: per-row streak noise, smoothed along the row
+  const rowN = new Float32Array(H); for (let y = 0; y < H; y++) rowN[y] = Math.random();
+  for (let y = 1; y < H; y++) rowN[y] = rowN[y] * 0.55 + rowN[y - 1] * 0.45;
+  for (let i = 0, p = 0; i < a.length; i += 4, p++) {
+    const r = a[i], gg = a[i+1], b = a[i+2], mx = Math.max(r, gg, b), mn = Math.min(r, gg, b);
+    const y = (p / W) | 0, x = p % W;
+    const grain = rowN[y] * 0.7 + Math.random() * 0.3;              // streaks + fine speckle
+    if (r > gg && gg > b && mx > 60 && (mx - mn) / mx > 0.28) {
+      const shade = (r + gg + b) / 3 / 255;                          // keep original shading
+      const v = Math.round(200 + 50 * shade + (grain - 0.5) * 24);
+      a[i] = v; a[i+1] = v + 2; a[i+2] = v + 6;                      // cool silver
+      m[i+1] = Math.round(25 + grain * 40);                          // low, streaky roughness
+      m[i+2] = 255;                                                  // full metal
+    } else { m[i+1] = 70; m[i+2] = 20; }                             // rest: glossy black paint
+    m[i+3] = 255;
+  }
+  g.putImageData(d, 0, 0); mg.putImageData(md, 0, 0);
+  const mk = (cv, srgb) => { const t = new THREE.CanvasTexture(cv); t.flipY = tex.flipY; t.wrapS = tex.wrapS; t.wrapT = tex.wrapT;
+    t.anisotropy = 16; t.channel = tex.channel; if (srgb) t.colorSpace = tex.colorSpace; return t; };
+  const base = mk(c, true); base.userData.metalRough = mk(mc, false);
+  return base;
+}
+
+// Replace every "Expensify" on the livery texture with "Rocky" in Helvetica Bold
+// boxes in 5000px texture space: [x0, y0, x1, y1, rotation]  (+1 = reads top->bottom, -1 = reads bottom->top)
+// logo that replaces Expensify: loaded (recoloured white) before the car so the texture swap can draw it synchronously
+
+/* ---------- production: white-car livery is pre-baked (see index.dev.html -> __bake) ---------- */
+const IS_MOBILE = matchMedia('(pointer: coarse)').matches;   // touch devices only: laptops with short screens were getting the 2048 texture (jagged logos)
+const TEX_TAG = IS_MOBILE ? 'lo' : 'hi';
+const [BAKED_MAP, BAKED_MR] = await Promise.all([`livery-white-${TEX_TAG}.webp`, `livery-metalrough-${TEX_TAG}.webp`]
+  .map(n => new THREE.TextureLoader().loadAsync('assets/baked/' + n)));
+const LOGO_IMG = null;   // Bilt logo not used in production (see index.dev.html)
+const ROCKY_BOXES = [[859,1525,1266,2453,1],[3740,1531,4100,2422,-1],[4400,2600,4690,3400,-1],[4700,2600,4970,3400,-1],[1109,3750,1281,4453,-1]];   // Expensify: sidepods, front wing, rear wing (APXGP kept)
+const ERASE_ONLY = true;
+const BLACK_RECTS = [[2050, 0, 2960, 470]];   // just remove Expensify, draw nothing in its place
+
+// Sidepod logo is drawn through a measured surface grid so it reads straight & level on the curved bodywork.
+// SIDEPOD_UV[row][i]: texture px (5000 space) of the right sidepod at world y = .30/.37/.44 (rows) and z = -0.86..-0.04 (cols).
+// The left sidepod is its exact mirror (x -> 4994 - x).
+const SIDEPOD_UV = [[[3845,1462],[3862,1503],[3877,1543],[3892,1584],[3907,1625],[3920,1666],[3934,1706],[3947,1747],[3960,1788],[3972,1829],[3984,1871],[3995,1913],[4005,1956],[4015,1998],[4024,2042],[4033,2085],[4041,2129],[4048,2174],[4056,2219],[4063,2264],[4071,2311],[4078,2360],[4085,2410],[4091,2461],[4097,2515]],[[3765,1494],[3781,1535],[3797,1576],[3811,1616],[3825,1656],[3839,1696],[3851,1736],[3863,1776],[3875,1815],[3886,1855],[3896,1896],[3906,1936],[3915,1977],[3924,2018],[3932,2059],[3940,2101],[3947,2143],[3953,2186],[3959,2229],[3965,2272],[3971,2315],[3976,2360],[3981,2405],[3986,2451],[3992,2499]],[[3672,1516],[3695,1559],[3715,1602],[3730,1642],[3745,1682],[3759,1722],[3772,1761],[3783,1800],[3793,1839],[3804,1878],[3814,1917],[3822,1957],[3830,1996],[3839,2035],[3845,2076],[3852,2116],[3858,2156],[3863,2197],[3868,2237],[3873,2278],[3877,2319],[3880,2359],[3882,2400],[3884,2441],[3886,2481]]];
+function drawWarpedLogo(g, k) {
+  const L = document.createElement('canvas'); L.width = 3072; L.height = 512;
+  L.getContext('2d').drawImage(LOGO_IMG, 0, 0, L.width, L.height);
+  const tri = (s, d) => {   // map source triangle s -> dest triangle d (affine), slightly enlarged clip to hide seams
+    const [[x0,y0],[x1,y1],[x2,y2]] = s, [[u0,v0],[u1,v1],[u2,v2]] = d;
+    const den = (x1-x0)*(y2-y0) - (x2-x0)*(y1-y0); if (!den) return;
+    const a = ((u1-u0)*(y2-y0) - (u2-u0)*(y1-y0)) / den, b = ((u2-u0)*(x1-x0) - (u1-u0)*(x2-x0)) / den;
+    const c = ((v1-v0)*(y2-y0) - (v2-v0)*(y1-y0)) / den, e = ((v2-v0)*(x1-x0) - (v1-v0)*(x2-x0)) / den;
+    const cx = (u0+u1+u2)/3, cy = (v0+v1+v2)/3, grow = p => [p[0] + (p[0]-cx)*0.04, p[1] + (p[1]-cy)*0.04];
+    const [p0,p1,p2] = d.map(grow);
+    g.save(); g.beginPath(); g.moveTo(...p0); g.lineTo(...p1); g.lineTo(...p2); g.closePath(); g.clip();
+    g.setTransform(a, c, b, e, u0 - a*x0 - b*y0, v0 - c*x0 - e*y0); g.drawImage(L, 0, 0); g.restore();
+  };
+  const R = SIDEPOD_UV.length - 1, N = SIDEPOD_UV[0].length - 1;
+  for (const side of [1, -1]) {
+    const P = (r, i) => { const [x, y] = SIDEPOD_UV[r][i]; return [(side > 0 ? x : 4994 - x) * k, y * k]; };
+    for (let r = 0; r < R; r++) for (let i = 0; i < N; i++) {
+      // logo u runs rear->front as read from each side; row 0 is the bottom of the logo
+      const U = j => (side > 0 ? 1 - j / N : j / N) * L.width, V = rr => (1 - rr / R) * L.height;
+      const s00 = [U(i), V(r)], s10 = [U(i+1), V(r)], s01 = [U(i), V(r+1)], s11 = [U(i+1), V(r+1)];
+      const d00 = P(r, i), d10 = P(r, i+1), d01 = P(r+1, i), d11 = P(r+1, i+1);
+      tri([s00, s10, s11], [d00, d10, d11]); tri([s00, s11, s01], [d00, d11, d01]);
+    }
+  }
+}
+function rockyTex(tex, boxes = ROCKY_BOXES) {
+  const img = tex.image, W = img.width, H = img.height, k = W / 5000;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+  for (const [bx0, by0, bx1, by1, rot, tilt = 0, drawIt = 0] of boxes) {
+    const px = (bx1-bx0)*0.12, py = (by1-by0)*0.06;
+    const x0 = Math.round((bx0-px)*k), y0 = Math.round((by0-py)*k), x1 = Math.round((bx1+px)*k), y1 = Math.round((by1+py)*k), w = x1-x0, h = y1-y0;
+    const d = g.getImageData(x0, y0, w, h), a = d.data;
+    // erase text: mark bright neutral pixels (plus a 2px halo for anti-aliasing), then fill each from the
+    // nearest clean pixel across the text's thin axis so the camo underneath continues through
+    const isText = new Uint8Array(w * h);
+    for (let p = 0; p < w * h; p++) { const i = p * 4, mx = Math.max(a[i],a[i+1],a[i+2]), mn = Math.min(a[i],a[i+1],a[i+2]);
+      if (((a[i]+a[i+1]+a[i+2]) / 3 > 75 && mx - mn < 45) || (mx - mn > 60 && mx > 80)) isText[p] = 1; }
+    const mask = isText.slice();
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (isText[y*w+x])
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const xx = x+dx, yy = y+dy; if (xx>=0&&yy>=0&&xx<w&&yy<h) mask[yy*w+xx] = 1; }
+    const across = w < h;   // thin axis is x for vertical text
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const p = y*w+x; if (!mask[p]) continue;
+      const side = sg => { for (let s = 1; s < Math.max(w, h); s++) { const xx = across ? x + sg*s : x, yy = across ? y : y + sg*s;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h) return null; const q = yy*w+xx; if (!mask[q]) return [q, s]; } return null; };
+      const L = side(-1), R = side(1), i = p*4;
+      if (L && R) { const t = L[1] / (L[1] + R[1]), j = L[0]*4, k2 = R[0]*4; for (let c = 0; c < 3; c++) a[i+c] = a[j+c] * (1 - t) + a[k2+c] * t; }
+      else if (L || R) { const j = (L || R)[0]*4; a[i] = a[j]; a[i+1] = a[j+1]; a[i+2] = a[j+2]; } }
+    // smooth the fill: diffuse each erased pixel toward its neighbours so no streaks are left
+    { const idx = []; for (let p = 0; p < w*h; p++) if (mask[p]) idx.push(p);
+      const fl = new Float32Array(w*h*3); for (let p = 0; p < w*h; p++) { fl[p*3] = a[p*4]; fl[p*3+1] = a[p*4+1]; fl[p*3+2] = a[p*4+2]; }
+      for (let it = 0; it < 600; it++) for (const p of idx) { const x = p % w, y = (p / w) | 0;
+        const n = [x > 0 ? p-1 : p, x < w-1 ? p+1 : p, y > 0 ? p-w : p, y < h-1 ? p+w : p];
+        for (let c = 0; c < 3; c++) fl[p*3+c] = (fl[n[0]*3+c] + fl[n[1]*3+c] + fl[n[2]*3+c] + fl[n[3]*3+c]) / 4; }
+      // camo has two flat tones: find them from the clean pixels, then snap each filled pixel to the nearer one (crisp shapes, no blur)
+      const lum = p => (fl[p*3] + fl[p*3+1] + fl[p*3+2]) / 3;
+      let c0 = 1e9, c1 = -1e9; const clean = []; for (let p = 0; p < w*h; p += 3) if (!mask[p]) { const l = lum(p); clean.push(p); c0 = Math.min(c0, l); c1 = Math.max(c1, l); }
+      const t0 = [0,0,0], t1 = [0,0,0];
+      for (let it = 0; it < 8; it++) { let s0 = [0,0,0,0], s1 = [0,0,0,0];
+        for (const p of clean) { const l = lum(p), sd = Math.abs(l - c0) < Math.abs(l - c1) ? s0 : s1; sd[0] += fl[p*3]; sd[1] += fl[p*3+1]; sd[2] += fl[p*3+2]; sd[3]++; }
+        if (s0[3]) { for (let c = 0; c < 3; c++) t0[c] = s0[c] / s0[3]; c0 = (t0[0]+t0[1]+t0[2]) / 3; }
+        if (s1[3]) { for (let c = 0; c < 3; c++) t1[c] = s1[c] / s1[3]; c1 = (t1[0]+t1[1]+t1[2]) / 3; } }
+      const mid = (c0 + c1) / 2;
+      // straighten the outlines: turn the region into a light/dark map, blur it hard, re-threshold (wiggles melt into straight edges)
+      let B = new Float32Array(w*h); for (let p = 0; p < w*h; p++) B[p] = lum(p) > mid ? 1 : 0;
+      const R = Math.max(3, Math.round(14 * k)), tmpB = new Float32Array(w*h);
+      for (let pass = 0; pass < 3; pass++) {
+        for (let y = 0; y < h; y++) { let acc = 0, n = 0; for (let x = -R; x < w; x++) { if (x + R < w) { acc += B[y*w+x+R]; n++; } if (x - R - 1 >= 0) { acc -= B[y*w+x-R-1]; n--; } if (x >= 0) tmpB[y*w+x] = acc / n; } }
+        for (let x = 0; x < w; x++) { let acc = 0, n = 0; for (let y = -R; y < h; y++) { if (y + R < h) { acc += tmpB[(y+R)*w+x]; n++; } if (y - R - 1 >= 0) { acc -= tmpB[(y-R-1)*w+x]; n--; } if (y >= 0) B[y*w+x] = acc / n; } } }
+      for (const p of idx) { const tt = Math.min(1, Math.max(0, (B[p] - 0.5) * 6 + 0.5));   // narrow soft edge for anti-aliasing
+        for (let c = 0; c < 3; c++) a[p*4+c] = t0[c] + (t1[c] - t0[c]) * tt; } }
+    g.putImageData(d, x0, y0);
+    if (tilt || (ERASE_ONLY && !drawIt)) continue;   // sidepods: drawn warped below
+    // draw "Rocky": long side of box = reading direction
+    const len = Math.max(w, h), thick = Math.min(w, h);
+    g.save(); g.translate(x0 + w/2, y0 + h/2); g.rotate(rot * Math.PI / 2 + tilt * Math.PI / 180);   // tilt: sidepod UVs are skewed ~12deg, keeps text level on the car
+    // draw the logo in place of the old wordmark: height = letter band, keep aspect, fit length
+    const ar = LOGO_IMG.width / LOGO_IMG.height;
+    let lh = thick / 1.24 * 0.55, lw = lh * ar; const maxL = len / 1.12 * 0.95;
+    if (lw > maxL) { lw = maxL; lh = lw / ar; }
+    g.drawImage(LOGO_IMG, -lw / 2, -lh / 2, lw, lh);
+    g.restore();
+  }
+  // inside of the rear engine-cover opening: noisy texture strip -> plain black
+  g.fillStyle = '#0b0b0b'; for (const [a0, b0, a1, b1] of BLACK_RECTS) g.fillRect(a0 * k, b0 * k, (a1 - a0) * k, (b1 - b0) * k);
+  // drawWarpedLogo(g, k);   // sidepod Bilt off (Expensify kept)
+  const t = new THREE.CanvasTexture(c);
+  t.flipY = tex.flipY; t.colorSpace = tex.colorSpace; t.wrapS = tex.wrapS; t.wrapT = tex.wrapT; t.anisotropy = 16; t.channel = tex.channel;
+  return t;
+}
+function fixMat(m) {
+  const REPLACE_SPONSOR = false;   // production: Expensify already erased in the baked texture
+  if (REPLACE_SPONSOR && /^livery$/i.test(m.name) && m.map && !m.userData.rocky) { m.map = rockyTex(m.map); m.userData.rocky = true; }
+  m.side = THREE.DoubleSide;   // model has single-sided panels: render inner faces so the body isn't see-through
+  if (/carbon/i.test(m.name)) return carbonMat;
+  // V2: keep the livery texture (pattern + logos) but repaint the gold areas black
+  if (m.userData.degolded) return m;   // shared material: already converted
+  if (/^livery$/i.test(m.name) && m.map && !m.userData.degolded) {
+    for (const [t, srgb] of [[BAKED_MAP, true], [BAKED_MR, false]]) { t.flipY = m.map.flipY; t.channel = m.map.channel; t.wrapS = m.map.wrapS; t.wrapT = m.map.wrapT;
+      t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.anisotropy = IS_MOBILE ? 4 : 8; }
+    m.map = BAKED_MAP; m.metalnessMap = BAKED_MR; m.roughnessMap = BAKED_MR; m.metalness = 1; m.roughness = 1; m.envMapIntensity = 4.5;
+    if ("clearcoat" in m) { m.clearcoat = 0; m.clearcoatMap = null; } m.userData.degolded = true; m.needsUpdate = true;
+    return m;
+  }
+  if (false) {
+    const orig = m.map; m.map = degold(m.map); m.userData.origMap = orig; const mr = m.map.userData.metalRough;
+    m.metalnessMap = mr; m.roughnessMap = mr; m.metalness = 1; m.roughness = 1;
+    m.envMapIntensity = 4.5; if ("clearcoat" in m) { m.clearcoat = 1; m.clearcoatRoughness = 0.08; } m.userData.degolded = true; m.needsUpdate = true;
+    return m;   // skip the matte pass below so the silver keeps its shine
+  }
+  if (/crome/i.test(m.name)) {           // exhaust & hardware: brushed chrome (export lost roughness -> was flat white)
+    m.color.set(0xd0d2d6); m.metalness = 1; m.roughness = 0.28; m.envMapIntensity = 1.4; return m; }
+  if (/light source/i.test(m.name)) return redLightMat;   // rear rain light: always on, red
+  if (/glass/i.test(m.name)) return glassMat;
+  // matte / satin paint like the reference: no clearcoat gloss, high roughness
+  if (!/crome|mirror|light/i.test(m.name)) {
+    if ('clearcoat' in m) m.clearcoat = 0;
+    if ('sheen' in m) m.sheen = 0;
+    m.roughness = Math.max(m.roughness ?? 1, 0.7);
+    m.metalness = Math.min(m.metalness ?? 0, 0.1);
+    m.envMapIntensity = 0.6;
+  }
+  return m;
+}
+
+
+/* ---------- wheels: the GLB merges all 4 wheels into shared meshes, so split them by quadrant ---------- */
+const WHEEL_RE = /^(wheel_|disc_|Circle\.?002|0\.?7(_|$))/;  // three.js strips '.' from node names
+const wheels = {};            // key -> { steer, spin }
+let wheelR = 0.2, carScale = 1, carRef = null;
+function quadKey(x, z, zMid) { return (x < 0 ? 'L' : 'R') + (z > zMid ? 'F' : 'B'); }
+
+
+
+// the exhaust tip is modelled capped: add a dark recessed bore so it reads as an open pipe
+function openExhaust(car) {
+  car.updateMatrixWorld(true);
+  let pipe = null; car.traverse(o => { if (o.isMesh && /^Circle\.?001$/.test(o.name)) pipe = o; });
+  if (!pipe) return;
+  const inv = car.matrixWorld.clone().invert();
+  pipe.geometry.computeBoundingBox();
+  const bb = pipe.geometry.boundingBox.clone().applyMatrix4(pipe.matrixWorld.clone().premultiply(inv));
+  const r = Math.min(bb.max.x - bb.min.x, bb.max.y - bb.min.y) / 2;
+  const cx = (bb.min.x + bb.max.x) / 2, cy = (bb.min.y + bb.max.y) / 2;
+  const bore = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.82, r * 0.82, r * 1.6, 32, 1, true),
+    new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 0.9, side: THREE.BackSide }));
+  bore.rotation.x = Math.PI / 2; bore.position.set(cx, cy, bb.min.z + r * 0.75); car.add(bore);
+  const cap = new THREE.Mesh(new THREE.CircleGeometry(r * 0.82, 32), new THREE.MeshBasicMaterial({ color: 0x000000 }));
+  cap.position.set(cx, cy, bb.min.z - 0.001); cap.rotation.y = Math.PI; car.add(cap);
+}
+function addRainLightGlow(car) {
+  car.updateMatrixWorld(true);
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128; const g = cv.getContext('2d');
+  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,0,0,1)'); gr.addColorStop(0.25, 'rgba(255,0,0,.75)'); gr.addColorStop(0.55, 'rgba(255,0,0,.3)'); gr.addColorStop(1, 'rgba(200,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(cv), lights = [];
+  car.traverse(o => { if (o.isMesh && o.material === redLightMat && /^Cylinder\.?001/.test(o.name)) lights.push(o); });  // rain light only
+  window.__lights = lights.map(o => o.name);
+  window.__dots = [];
+  lights.forEach(o => {
+    // the mesh holds every LED dot: split it into connected islands, one glow sprite per dot
+    const g = o.geometry, P = g.attributes.position, n = P.count, par = new Int32Array(n).map((_, i) => i);
+    const f = i => { while (par[i] !== i) i = par[i] = par[par[i]]; return i; }, u = (a, b) => { a = f(a); b = f(b); if (a !== b) par[a] = b; };
+    const key = new Map(); for (let i = 0; i < n; i++) { const k = P.getX(i).toFixed(5) + ',' + P.getY(i).toFixed(5) + ',' + P.getZ(i).toFixed(5); if (key.has(k)) u(i, key.get(k)); else key.set(k, i); }
+    const idx = g.index; const T = idx ? idx.count : n;
+    for (let t = 0; t < T; t += 3) { const a = idx ? idx.getX(t) : t, b = idx ? idx.getX(t + 1) : t + 1, c = idx ? idx.getX(t + 2) : t + 2; u(a, b); u(b, c); }
+    car.updateWorldMatrix(true, true); const rel = car.matrixWorld.clone().invert().multiply(o.matrixWorld);   // light verts in car-local space
+    const isl = new Map(), v = new THREE.Vector3();
+    for (let i = 0; i < n; i++) { const r = f(i); let e = isl.get(r); if (!e) isl.set(r, e = []); e.push(v.fromBufferAttribute(P, i).applyMatrix4(rel).clone()); }
+    // each island can hold several dots side by side: split along x where the island is wide
+    const dots = [];
+    isl.forEach(pts => {
+      const bb = new THREE.Box3().setFromPoints(pts), sz = bb.getSize(new THREE.Vector3()), h = Math.max(sz.y, 1e-4);
+      const k = Math.max(1, Math.round(sz.x / h));
+      for (let j = 0; j < k; j++) {
+        const x0 = bb.min.x + sz.x * j / k, x1 = bb.min.x + sz.x * (j + 1) / k;
+        const sub = pts.filter(q => q.x >= x0 - 1e-6 && q.x <= x1 + 1e-6); if (!sub.length) continue;
+        const sb = new THREE.Box3().setFromPoints(sub), ss = sb.getSize(new THREE.Vector3());
+        dots.push({ c: sb.getCenter(new THREE.Vector3()), r: Math.min(ss.x, ss.y) / 2 || h / 2, zMin: bb.min.z });
+      }
+    });
+    dots.slice().forEach(d => { const m = d.c.clone(); m.x = -m.x; dots.push({ c: m, r: d.r }); });   // other column mirrors across the centreline
+    window.__dotInfo = dots.map(d => [d.c.toArray(), d.r]);
+    const ledMat = new THREE.MeshBasicMaterial({ color: 0xff1a0a, toneMapped: false });   // fully saturated, unlit red
+    const hiMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, toneMapped: false });
+    const domeGeo = new THREE.SphereGeometry(1, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2);   // hemisphere = raised LED
+    dots.forEach(d => {
+      const dome = new THREE.Mesh(domeGeo, ledMat), c = d.c.clone(), r = d.r * 0.95;
+      dome.rotation.x = -Math.PI / 2;                 // dome points out the back (-z)
+      dome.position.copy(c); dome.position.z -= r * 1.1; dome.scale.set(r * 1.35, r * 1.0, r * 1.35);
+      car.add(dome);
+      const hi = new THREE.Mesh(new THREE.CircleGeometry(r * 0.28, 16), hiMat); hi.position.set(c.x + r * 0.35, c.y + r * 0.4, dome.position.z - r * 0.85); hi.rotation.y = Math.PI; car.add(hi);   // glossy highlight
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, opacity: 1 }));
+      glow.position.copy(c); glow.position.z -= r * 1.6; glow.scale.setScalar(r * 6); car.add(glow); window.__dots.push(glow);
+    });
+  });
+}
+// smallest-eigenvalue eigenvector of symmetric 3x3 covariance [xx,yy,zz,xy,xz,yz] (Jacobi)
+function smallestEigen(c) {
+  const A = [[c[0], c[3], c[4]], [c[3], c[1], c[5]], [c[4], c[5], c[2]]], V = [[1,0,0],[0,1,0],[0,0,1]];
+  for (let it = 0; it < 50; it++) {
+    let p = 0, q = 1; if (Math.abs(A[0][2]) > Math.abs(A[p][q])) { p = 0; q = 2; } if (Math.abs(A[1][2]) > Math.abs(A[p][q])) { p = 1; q = 2; }
+    if (Math.abs(A[p][q]) < 1e-12) break;
+    const th = 0.5 * Math.atan2(2 * A[p][q], A[q][q] - A[p][p]), cs = Math.cos(th), sn = Math.sin(th);
+    for (let k = 0; k < 3; k++) { const a = A[k][p], b = A[k][q]; A[k][p] = cs*a - sn*b; A[k][q] = sn*a + cs*b; }
+    for (let k = 0; k < 3; k++) { const a = A[p][k], b = A[q][k]; A[p][k] = cs*a - sn*b; A[q][k] = sn*a + cs*b; }
+    for (let k = 0; k < 3; k++) { const a = V[k][p], b = V[k][q]; V[k][p] = cs*a - sn*b; V[k][q] = sn*a + cs*b; }
+  }
+  let m = 0; for (let i = 1; i < 3; i++) if (A[i][i] < A[m][m]) m = i;
+  return new THREE.Vector3(V[0][m], V[1][m], V[2][m]).normalize();
+}
+
+/* ---------- wheel face: white rim ring + carbon centre + lime nut, Pirelli sidewall with chequered graphics ---------- */
+function makeRimTex() {
+  const S = 1024, c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d'), C = S / 2;
+  const ring = (r0, r1, col) => { g.beginPath(); g.arc(C, C, r1 * C, 0, 7); g.arc(C, C, r0 * C, 0, 7, true); g.fillStyle = col; g.fill('evenodd'); };
+  // carbon centre with twill
+  g.save(); g.beginPath(); g.arc(C, C, 0.66 * C, 0, 7); g.clip(); g.fillStyle = '#121214'; g.fillRect(0, 0, S, S);
+  for (let i = -S; i < S * 2; i += 10) { g.strokeStyle = (i / 10) % 2 ? '#1d1e21' : '#0c0c0d'; g.lineWidth = 5; g.beginPath(); g.moveTo(i, 0); g.lineTo(i - S, S); g.stroke(); }
+  const sh = g.createRadialGradient(C*0.8, C*0.7, 10, C, C, 0.66*C); sh.addColorStop(0, 'rgba(255,255,255,.10)'); sh.addColorStop(1, 'rgba(0,0,0,.35)'); g.fillStyle = sh; g.fillRect(0,0,S,S);
+  g.restore();
+  ring(0.66, 1.0, '#f4f4f2');                                 // white outer cover
+  ring(0.655, 0.675, '#bdbdbd');
+  for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2 + Math.PI / 8;         // cover bolts
+    g.beginPath(); g.arc(C + Math.cos(a) * 0.86 * C, C + Math.sin(a) * 0.86 * C, 0.022 * C, 0, 7); g.fillStyle = '#111'; g.fill(); }
+  for (let i = 0; i < 5; i++) { const a = i / 5 * Math.PI * 2 - Math.PI / 2;         // lug studs on carbon
+    g.beginPath(); g.arc(C + Math.cos(a) * 0.42 * C, C + Math.sin(a) * 0.42 * C, 0.04 * C, 0, 7); g.fillStyle = '#2a2b2e'; g.fill();
+    g.beginPath(); g.arc(C + Math.cos(a) * 0.42 * C, C + Math.sin(a) * 0.42 * C, 0.018 * C, 0, 7); g.fillStyle = '#060606'; g.fill(); }
+  ring(0.17, 0.27, '#b5e61d');                                // lime wheel nut
+  ring(0.10, 0.17, '#8e1b1b');                                // red retainer
+  ring(0.135, 0.145, '#c23b2b');
+  ring(0.0, 0.10, '#262626');
+  g.beginPath(); g.arc(C, C, 0.035 * C, 0, 7); g.fillStyle = '#d8d8d8'; g.fill();
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 16; return t;
+}
+function makeSidewallTex(rIn) {
+  const S = 2048, c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d'), C = S / 2, R = C;
+  g.clearRect(0, 0, S, S);
+  g.beginPath(); g.arc(C, C, R, 0, 7); g.arc(C, C, (rIn - 0.01) * R, 0, 7, true); g.fillStyle = '#1b1b1c'; g.fill('evenodd');
+  const mid = (rIn + 1) / 2;
+  // "PIRELLI" arched across the top
+  g.fillStyle = '#f2f2f2'; g.font = `900 ${0.085 * R}px "Helvetica Neue", Helvetica, Arial, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  const word = 'PIRELLI', span = 0.62; for (let i = 0; i < word.length; i++) {
+    const a = -Math.PI / 2 + (i - (word.length - 1) / 2) * (span / (word.length - 1));
+    g.save(); g.translate(C + Math.cos(a) * mid * R, C + Math.sin(a) * mid * R); g.rotate(a + Math.PI / 2); g.fillText(word[i], 0, 0); g.restore(); }
+  // chequered flag bands + sweeping white arcs on both sides
+  for (const sgn of [-1, 1]) {
+    const base = sgn < 0 ? Math.PI : 0;
+    // thin swoosh arcs
+    g.strokeStyle = '#f2f2f2'; g.lineCap = 'round';
+    g.lineWidth = 0.018 * R; g.beginPath(); g.arc(C, C, (rIn + (1 - rIn) * 0.35) * R, base - 0.95, base + 0.25); g.stroke();
+    g.lineWidth = 0.010 * R; g.beginPath(); g.arc(C, C, (rIn + (1 - rIn) * 0.55) * R, base - 0.80, base + 0.05); g.stroke();
+    // chequer: 3 rows x N cols of alternating squares along the arc
+    const rows = 3, cols = 9, a0 = base + 0.2, a1 = base + 0.95;
+    for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) {
+      if ((r + q) % 2) continue;
+      const ra = rIn + (1 - rIn) * (0.28 + r * 0.16), rb = ra + (1 - rIn) * 0.16;
+      const aa = a0 + (a1 - a0) * q / cols, ab = a0 + (a1 - a0) * (q + 1) / cols;
+      const fade = 1 - q / cols * 0.75;
+      g.globalAlpha = fade; g.beginPath(); g.arc(C, C, rb * R, aa, ab); g.arc(C, C, ra * R, ab, aa, true); g.closePath(); g.fillStyle = '#f2f2f2'; g.fill(); }
+    g.globalAlpha = 1;
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 16; return t;
+}
+function addWheelFaces() {
+  const rimTex = makeRimTex();
+  for (const k in wheels) {
+    const w = wheels[k], tire = w.spin.children.find(m => /Circle\.?002/.test(m.name)); if (!tire) continue;
+    tire.geometry.computeBoundingBox(); const bb = tire.geometry.boundingBox;
+    const R = (bb.max.y - bb.min.y) / 2, side = Math.sign(w.steer.position.x) || 1;
+    const outer = side > 0 ? bb.max.x : bb.min.x, rIn = 0.76;
+    const mk = (geo, tex, xPos, extra = {}) => {
+      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, transparent: true, roughness: 0.55, metalness: 0.05,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, ...extra }));
+      m.rotation.y = side * Math.PI / 2; m.position.x = xPos; m.name = 'wheelface_' + k; w.spin.add(m); return m; };
+    mk(new THREE.CircleGeometry(R * rIn, 96), rimTex, outer * 0.99);
+    mk(new THREE.RingGeometry(R * (rIn - 0.01), R * 0.985, 160, 1), makeSidewallTex(rIn), outer * 1.03, { roughness: 0.85 });
+  }
+}
+function rigWheels(car) {
+  car.updateMatrixWorld(true);
+  const parts = [];
+  car.traverse(o => { if (o.isMesh && (WHEEL_RE.test(o.name) || (o.parent && WHEEL_RE.test(o.parent.name)))) parts.push(o); });
+  const tires = parts.filter(o => /Circle\.?002/.test(o.name + ' ' + (o.parent?.name || '')));
+  if (!tires.length) return;
+  const tb = new THREE.Box3(); tires.forEach(t => tb.expandByObject(t));
+  const zMid = (tb.min.z + tb.max.z) / 2;
+  // centre of each wheel from tire vertices
+  const qb = {}; const v = new THREE.Vector3();
+  tires.forEach(t => { const pos = t.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(t.matrixWorld);
+      const k = quadKey(v.x, v.z, zMid); (qb[k] ??= new THREE.Box3()).expandByPoint(v); } });
+  const centers = {};
+  for (const k in qb) { centers[k] = qb[k].getCenter(new THREE.Vector3()); wheelR = qb[k].getSize(v).y / 2; }
+  // true axle direction per wheel: smallest-variance axis of its tire vertices (front wheels are cambered)
+  const cov = {}; 
+  tires.forEach(t => { const pos = t.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(t.matrixWorld);
+      const k = quadKey(v.x, v.z, zMid), c = centers[k], x = v.x - c.x, y = v.y - c.y, z = v.z - c.z;
+      const C = cov[k] ??= [0,0,0,0,0,0]; C[0]+=x*x; C[1]+=y*y; C[2]+=z*z; C[3]+=x*y; C[4]+=x*z; C[5]+=y*z; } });
+  for (const k in centers) {
+    const axis = smallestEigen(cov[k]); if (axis.x < 0) axis.negate();
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), axis);
+    const steer = new THREE.Group(); steer.position.copy(centers[k]);
+    const align = new THREE.Group(); align.quaternion.copy(q); steer.add(align);
+    const spin = new THREE.Group(); align.add(spin); car.add(steer);
+    wheels[k] = { steer, spin, align, qInv: q.clone().invert(), front: k.endsWith('F') };
+  }
+  // split every wheel part's triangles into its quadrant and re-centre on that wheel's axle
+  parts.forEach(o => {
+    const g = o.geometry.clone().applyMatrix4(o.matrixWorld);
+    const ng = g.index ? g.toNonIndexed() : g;
+    const P = ng.attributes.position, names = Object.keys(ng.attributes), buckets = {};
+    for (let t = 0; t < P.count; t += 3) {
+      const cx = (P.getX(t) + P.getX(t+1) + P.getX(t+2)) / 3, cz = (P.getZ(t) + P.getZ(t+1) + P.getZ(t+2)) / 3;
+      const k = quadKey(cx, cz, zMid); if (!wheels[k]) continue;
+      const b = buckets[k] ??= Object.fromEntries(names.map(n => [n, []]));
+      for (const n of names) { const a = ng.attributes[n], sz = a.itemSize;
+        for (let j = 0; j < 3; j++) for (let c = 0; c < sz; c++) b[n].push(a.array[(t + j) * sz + c]); }
+    }
+    for (const k in buckets) {
+      const geo = new THREE.BufferGeometry();
+      for (const n of names) geo.setAttribute(n, new THREE.Float32BufferAttribute(buckets[k][n], ng.attributes[n].itemSize, ng.attributes[n].normalized));
+      geo.translate(-centers[k].x, -centers[k].y, -centers[k].z);
+      // wheels are closed solids: single-sided avoids inner/outer faces z-fighting (shimmer) while rotating
+      const wm = o.material.clone(); wm.side = THREE.FrontSide;
+      const m = new THREE.Mesh(geo, wm); m.castShadow = true; m.name = o.name + '_' + k;
+      // brake ducts / uprights steer with the wheel but must not spin
+      const nm = o.name + ' ' + (o.parent?.name || '');
+      if (/wheel_br\.?001|(^| )0\.?7(_| |$)|Cylinder\.?012/.test(nm)) wheels[k].steer.add(m);
+      else { geo.applyQuaternion(wheels[k].qInv); wheels[k].spin.add(m); }
+    }
+    o.parent.remove(o);
+  });
+}
+
+/* ---------- suspension: model only ships the right-rear arms, so build wishbones + pushrods for the rest ---------- */
+function addSuspension(car, centers) {
+  const mat = new THREE.MeshStandardMaterial({ color: 0x111113, roughness: 0.75, metalness: 0.1 });
+  const up = new THREE.Vector3(0, 1, 0);
+  const rod = (a, b, r = 0.014) => {
+    const d = new THREE.Vector3().subVectors(b, a), len = d.length();
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 10), mat);
+    m.position.copy(a).addScaledVector(d, 0.5); m.quaternion.setFromUnitVectors(up, d.normalize());
+    m.castShadow = true; car.add(m);
+  };
+  for (const k of ['LF', 'RF']) {
+    const c = centers[k]; if (!c) continue;
+    const sx = Math.sign(c.x), hubX = c.x - sx * 0.14, chX = sx * 0.24;
+    const V = (x, y, z) => new THREE.Vector3(x, y, z);
+    for (const dy of [0.09, -0.07]) {                       // upper + lower A-arm
+      const hub = V(hubX, c.y + dy, c.z);
+      rod(hub, V(chX, c.y + dy + 0.02, c.z + 0.32));
+      rod(hub, V(chX, c.y + dy + 0.02, c.z - 0.28));
+    }
+    rod(V(hubX, c.y - 0.06, c.z), V(sx * 0.2, c.y + 0.24, c.z - 0.05), 0.012);   // pushrod
+    rod(V(hubX, c.y, c.z - 0.06), V(chX, c.y + 0.01, c.z - 0.1), 0.01);          // track rod
+  }
+}
+
+/* ---------- the model is only half-detailed per side: mirror missing parts across the centreline ---------- */
+
+// mirroring (scale -1) reverses triangle winding, which makes three.js light the faces as back-faces (dark, flat). Swap it back.
+function mirrorGeo(geo, flip) {
+  let g = geo.clone().applyMatrix4(flip); if (g.index) g = g.toNonIndexed();
+  for (const n in g.attributes) { const a = g.attributes[n], sz = a.itemSize, arr = a.array;
+    for (let t = 0; t < a.count; t += 3) for (let c = 0; c < sz; c++) {
+      const i1 = (t + 1) * sz + c, i2 = (t + 2) * sz + c, tmp = arr[i1]; arr[i1] = arr[i2]; arr[i2] = tmp; } }
+  return g;
+}
+function mirrorSides(car) {
+  const base = n => n.replace(/_(LF|RF|LB|RB)$/, '');
+  const flip = new THREE.Matrix4().makeScale(-1, 1, 1);
+  for (const end of ['F', 'B']) {
+    const L = wheels['L' + end], R = wheels['R' + end]; if (!L || !R) continue;
+    for (const [src, dst, tag] of [[L, R, 'R' + end], [R, L, 'L' + end]]) {
+      for (const grp of ['spin', 'steer']) {
+        const have = new Set(dst[grp].children.filter(c => c.isMesh).map(c => base(c.name)));
+        src[grp].children.filter(c => c.isMesh && !have.has(base(c.name))).forEach(m => {
+          const c = new THREE.Mesh(mirrorGeo(m.geometry, flip), m.material);
+          c.name = base(m.name) + '_' + tag; c.castShadow = true; dst[grp].add(c);
+        });
+      }
+    }
+  }
+  // car-level parts: the model was built as a left half with an unapplied mirror modifier,
+  // so mirror every part that has no counterpart on the other side.
+  car.updateMatrixWorld(true);
+  const inv = car.matrixWorld.clone().invert(), wheelGroups = new Set();
+  for (const k in wheels) { wheelGroups.add(wheels[k].steer); wheelGroups.add(wheels[k].spin); }
+  const inWheel = o => { for (let p = o.parent; p && p !== car; p = p.parent) if (wheelGroups.has(p)) return true; return false; };
+  const items = [];
+  car.traverse(o => { if (!o.isMesh || !o.visible || inWheel(o) || /_mirror$/.test(o.name)) return;
+    o.geometry.computeBoundingBox();
+    const m = o.matrixWorld.clone().premultiply(inv), bb = o.geometry.boundingBox.clone().applyMatrix4(m);
+    items.push({ o, m, c: bb.getCenter(new THREE.Vector3()), s: bb.getSize(new THREE.Vector3()), bb }); });
+  const T = 0.03, near = (a, b) => Math.abs(a - b) < T;
+  items.forEach(a => {
+    if (a.bb.min.x < -0.02 && a.bb.max.x > 0.02) return;           // straddles the centreline: already whole
+    if (Math.abs(a.c.x) < 0.02) return;
+    const twin = items.some(b => b !== a && near(b.c.x, -a.c.x) && near(b.c.y, a.c.y) && near(b.c.z, a.c.z)
+      && near(b.s.x, a.s.x) && near(b.s.y, a.s.y) && near(b.s.z, a.s.z));
+    if (twin) return;
+    const c = new THREE.Mesh(mirrorGeo(a.o.geometry.clone().applyMatrix4(a.m), flip), a.o.material);
+    c.castShadow = true; c.name = a.o.name + '_mirror'; car.add(c);
+  });
+}
+const carPivot = new THREE.Group(); scene.add(carPivot);
+const bar = document.getElementById('bar'), pct = document.getElementById('pct');
+new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('assets/car-web-mo.glb', (gltf) => {
+  const car = gltf.scene;
+  // compressed model stores vertex data as small integers: turn it back into plain floats so the
+  // wheel / mirror code (which reads raw positions) works unchanged
+  car.traverse(o => { if (!o.isMesh) return; const g = o.geometry;
+    for (const [name, at] of Object.entries(g.attributes)) {
+      if (at.array instanceof Float32Array && !at.normalized && !at.isInterleavedBufferAttribute) continue;
+      const n = at.count, sz = at.itemSize, f = new Float32Array(n * sz);
+      for (let i = 0; i < n; i++) for (let c = 0; c < sz; c++) f[i * sz + c] = at.getComponent ? at.getComponent(i, c) : [at.getX(i), at.getY(i), at.getZ(i), at.getW(i)][c];
+      g.setAttribute(name, new THREE.BufferAttribute(f, sz)); }
+    // bake the per-part quantization scale/offset into the vertices so every part has a plain transform again
+    const m = new THREE.Matrix4().compose(o.position, new THREE.Quaternion(), o.scale);
+    if (!m.equals(new THREE.Matrix4().compose(o.position, new THREE.Quaternion(), new THREE.Vector3(1, 1, 1))) || true) {
+      const q = o.quaternion.clone(); g.applyMatrix4(new THREE.Matrix4().makeScale(o.scale.x, o.scale.y, o.scale.z)); o.scale.set(1, 1, 1); }
+    g.computeBoundingBox(); g.computeBoundingSphere(); });
+  // hide large flat helper planes (studio backdrops) baked into the file
+  car.traverse(o => {
+    if (!o.isMesh) return;
+    o.geometry.computeBoundingBox();
+    const s = o.geometry.boundingBox.getSize(new THREE.Vector3());
+    const dims = [s.x, s.y, s.z].sort((a,b)=>a-b);
+    if (/^plane/i.test(o.name) && dims[0] < 1e-3 && dims[2] > 3) { o.visible = false; return; }
+    o.castShadow = true; o.receiveShadow = true;
+    const ms = Array.isArray(o.material) ? o.material : [o.material];
+    o.material = (Array.isArray(o.material) ? o.material.map(fixMat) : fixMat(o.material));
+    const ms2 = Array.isArray(o.material) ? o.material : [o.material];
+    ms2.forEach(m => { if (m.map) m.map.anisotropy = renderer.capabilities.getMaxAnisotropy(); });
+  });
+  rigWheels(car);
+  // side mirrors: pale pink (淡粉色), satin paint
+  const mirrorPink = new THREE.MeshPhysicalMaterial({ color: 0xff9fbe, roughness: 0.35, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.1, side: THREE.DoubleSide });
+  car.traverse(o => { if (o.isMesh && /^Plane01[67]/.test(o.name + (o.parent?.name || '')) && /^Plane01[67]/.test(o.name.startsWith('Plane01') ? o.name : o.parent.name) && o.material?.name === 'livery') o.material = mirrorPink; });
+  addRainLightGlow(car);   // per-dot tight glow (LED-grid look)
+  openExhaust(car);
+  mirrorSides(car);
+  // addWheelFaces();   // reference-style rim + sidewall decals turned off: original tires
+  window.__wheels = wheels;
+  // normalise: length along longest horizontal axis = 5 units, sit on floor, centred
+  const box = new THREE.Box3();
+  car.traverse(o => { if (o.isMesh && o.visible) box.expandByObject(o); });
+  const size = box.getSize(new THREE.Vector3());
+  const scale = 5 / Math.max(size.x, size.z);
+  car.scale.setScalar(scale);
+  const box2 = new THREE.Box3(); car.updateMatrixWorld(true);
+  car.traverse(o => { if (o.isMesh && o.visible) box2.expandByObject(o); });
+  const c = box2.getCenter(new THREE.Vector3());
+  car.position.sub(new THREE.Vector3(c.x, box2.min.y, c.z));
+  if (size.x > size.z) carPivot.rotation.y = Math.PI/2; // make nose point along +z
+  carPivot.add(car);
+  carScale = scale; carRef = car;
+  document.getElementById('loader').classList.add('done');
+}, (e) => {
+  const p = e.total ? Math.round(e.loaded / e.total * 100) : Math.min(99, Math.round(e.loaded/450000));
+  bar.style.width = p + '%'; pct.textContent = p + '%';
+}, (err) => { pct.textContent = 'failed — open via a local server'; console.error(err); });
+
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+camera.position.set(6.13, 2.32, 10.15);   // default opening view (chosen by user)
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.45, 0);
+controls.enableDamping = true; controls.dampingFactor = 0.06;
+controls.enablePan = false;
+controls.minDistance = 2.5; controls.maxDistance = 12;
+controls.maxPolarAngle = Math.PI/2 - 0.03;
+controls.autoRotate = false; controls.autoRotateSpeed = 0.6;   // auto-rotate off for now (set true to bring back)
+window.__pick = (px, py) => { const r = new THREE.Raycaster(); r.setFromCamera(new THREE.Vector2(px / innerWidth * 2 - 1, -(py / innerHeight) * 2 + 1), camera); const h = r.intersectObject(scene, true)[0]; return h && ((h.uv ? Math.round(h.uv.x*5000)+','+Math.round(h.uv.y*5000)+' | ' : '') + h.object.name + ' | ' + (h.object.parent?.name) + ' | ' + h.object.material.name + ' | ' + h.object.material.type + ' ' + h.object.material.color?.getHexString()); };
+window.__shot = (w = 600, h = 400) => { const car = __dots[0].parent, V = THREE.Vector3, p = car.localToWorld(new V(0, -0.065, -2.713)), q = car.localToWorld(new V(0.05, -0.02, -2.95)); const cam = new THREE.PerspectiveCamera(30, w / h, 0.01, 50); cam.position.copy(q); cam.lookAt(p); const old = renderer.getSize(new THREE.Vector2()); renderer.setSize(w, h, false); renderer.render(scene, cam); const url = renderer.domElement.toDataURL("image/png"); renderer.setSize(old.x, old.y, false); return url; };
+window.__proj = () => window.__dots.map(g => { const v = g.getWorldPosition(new THREE.Vector3()).project(camera); return [Math.round((v.x+1)/2*innerWidth), Math.round((1-v.y)/2*innerHeight), +v.z.toFixed(3)]; });
+window.__view = (x, y, z, tx = 0, ty = 0.45, tz = 0) => { controls.autoRotate = false; controls.target.set(tx, ty, tz); camera.position.set(x, y, z); controls.update(); };
+window.__rear = (back = 1.2) => { let L; carRef.traverse(o => { if (o.isMesh && /^Cylinder\.?001/.test(o.name) && o.material === redLightMat) L = o; }); controls.minDistance = 0.1; const b = new THREE.Box3().setFromObject(L), p = b.getCenter(new THREE.Vector3()), cb = new THREE.Box3().setFromObject(carRef).getCenter(new THREE.Vector3()); const d = p.clone().sub(cb).setY(0).normalize(); controls.autoRotate = false; controls.target.copy(p); camera.position.copy(p).addScaledVector(d, back).add(new THREE.Vector3(0, 0.1, 0)); controls.update(); return [p.toArray(), cb.toArray()]; };
+controls.addEventListener('start', () => controls.autoRotate = false);
+// embed mode (?embed): inside an iframe on another site, don't hijack page scroll and hide the loading text
+const EMBED = new URLSearchParams(location.search).has('embed');
+if (EMBED) { controls.enableZoom = false; document.documentElement.classList.add('embed'); }
+const bgBtn = document.createElement('button');   // background toggle button removed from the page; still used once to switch to white
+bgBtn.addEventListener('click', () => {
+  const light = document.body.classList.toggle('light');
+  scene.background.set(light ? 0xffffff : 0x000000);
+  bgBtn.textContent = light ? 'BLACK' : 'WHITE';
+  lineMat.color.set(light ? 0x000000 : 0xffffff);
+});
+
+/* ---------- driving ---------- */
+const keys = {};
+const KEYMAP = { ArrowUp:'f', KeyW:'f', ArrowDown:'b', KeyS:'b', ArrowLeft:'l', KeyA:'l', ArrowRight:'r', KeyD:'r' };
+addEventListener('keydown', e => { const k = KEYMAP[e.code]; if (k) { keys[k] = true; e.preventDefault(); controls.autoRotate = false; } });
+addEventListener('keyup',   e => { const k = KEYMAP[e.code]; if (k) keys[k] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+let speed = 0, steerA = 0, heading = 0, wheelAngle = 0;
+const MAX = 40, ACC = 22, BRAKE = 45, DRAG = 6, MAX_STEER = 0.42;
+
+// speed lines (only visible while moving)
+const N = 450, lineGeo = new THREE.BufferGeometry(), linePos = new Float32Array(N * 6), pts = [];
+lineGeo.setAttribute('position', new THREE.BufferAttribute(linePos, 3));
+const lineMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false });
+// speed lines removed per request
+function spawn(p, ahead) {
+  const fwd = new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading)), side = new THREE.Vector3(fwd.z, 0, -fwd.x);
+  let lat; do { lat = (Math.random() * 2 - 1) * 10; } while (Math.abs(lat) < 2.0);
+  const along = ahead ? 30 + Math.random() * 10 : (Math.random() * 2 - 1) * 35;
+  p.copy(fwd.multiplyScalar(along)).addScaledVector(side, lat); p.y = Math.random() * 2.2;
+}
+for (let i = 0; i < N; i++) { const p = new THREE.Vector3(); spawn(p, false); pts.push(p); }
+
+
+function drive(dt) {
+  const AUTO_DRIVE = true;   // default: always driving forward (S / ↓ brakes)
+  if (keys.f || (AUTO_DRIVE && !keys.b)) speed += (speed < 0 ? BRAKE : ACC) * dt;
+  else if (keys.b) speed -= (speed > 0 ? BRAKE : ACC * 0.6) * dt;
+  else speed -= Math.sign(speed) * Math.min(Math.abs(speed), DRAG * dt);
+  speed = THREE.MathUtils.clamp(speed, -MAX * 0.3, MAX);
+  const AUTO_TURN = -1;   // default: turning right (-1 = right, 0 = straight); A / D override
+  const target = (keys.l || keys.r) ? (keys.l ? 1 : 0) - (keys.r ? 1 : 0) : AUTO_TURN;
+  steerA += (target * MAX_STEER - steerA) * Math.min(1, dt * 8);
+
+  // yaw from simple bicycle model; rotate the camera with it so it feels like a chase cam
+  const wheelbase = 2.4 * carScale;
+  const dh = speed * Math.tan(steerA) / wheelbase * dt * 0.35;
+  heading += dh; carPivot.rotation.y = heading;
+  if (dh) { camera.position.sub(controls.target).applyAxisAngle(THREE.Object3D.DEFAULT_UP, dh).add(controls.target); }
+
+  // cap visible spin rate: real rpm strobes at 60fps (wagon-wheel effect) and looks like wobbling
+  const omega = THREE.MathUtils.clamp(speed / (wheelR * carScale), -60, 60);
+  wheelAngle += omega * dt;
+  for (const k in wheels) { const w = wheels[k]; w.spin.rotation.x = wheelAngle; if (w.front) w.steer.rotation.y = steerA; }
+
+  // body: slight vibration and roll at speed
+  if (carRef) { const f = Math.abs(speed) / MAX;
+    carRef.rotation.z += (-steerA * f * 0.035 - carRef.rotation.z) * Math.min(1, dt * 4);
+    }  // no random jitter: it made the car look like it was rattling apart
+
+  // speed lines stream past
+  const fwd = new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading));
+  const len = 0.5 + Math.abs(speed) * 0.09;
+  for (let i = 0; i < N; i++) { const p = pts[i];
+    p.addScaledVector(fwd, -speed * dt);
+    if (p.dot(fwd) < -40 || p.dot(fwd) > 42) spawn(p, speed > 0);
+    linePos.set([p.x, p.y, p.z, p.x - fwd.x * len, p.y, p.z - fwd.z * len], i * 6); }
+  lineGeo.attributes.position.needsUpdate = true;
+  lineMat.opacity = Math.min(1, Math.abs(speed) / MAX) * 0.45;
+}
+bgBtn.click();  // DEFAULT_LIGHT: open on white background
+
+/* ---------- camera position panel: drag/zoom to an angle, copy values, send them to set the default view ---------- */
+const camVals = document.getElementById('camvals'), f2 = v => v.toFixed(2);
+let lastCam = '';
+function updateCamPanel() {
+  const p = camera.position, t = controls.target;
+  const txt = `pos    ${f2(p.x)}, ${f2(p.y)}, ${f2(p.z)}\ntarget ${f2(t.x)}, ${f2(t.y)}, ${f2(t.z)}\ndist   ${f2(p.distanceTo(t))}`;
+  if (txt !== lastCam) { camVals.innerHTML = txt.replace(/\n/g, '<br>').replace(/ /g, '&nbsp;'); lastCam = txt; }
+}
+document.getElementById('camcopy').addEventListener('click', e => {
+  const p = camera.position, t = controls.target;
+  const s = `camera: ${f2(p.x)}, ${f2(p.y)}, ${f2(p.z)} | target: ${f2(t.x)}, ${f2(t.y)}, ${f2(t.z)}`;
+  navigator.clipboard.writeText(s).then(() => { e.target.textContent = 'Copied ✓'; setTimeout(() => e.target.textContent = 'Copy view', 1200); });
+});
+
+/* ---------- car colour toggle: swaps the livery between its loaded colours and an inverted (black <-> white) copy ---------- */
+let liveryMat = null, liveryA = null, liveryB = null, carInverted = false;
+const carBtn = document.getElementById('carbtn') || document.createElement('button');   // black car removed (see ITERATIONS.md)
+function invertLivery(tex) {
+  const img = tex.image, c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+  const d = g.getImageData(0, 0, c.width, c.height), a = d.data;
+  // metal (brushed silver) pixels are marked in the metal/roughness map: never invert those
+  let metal = null; const mr = tex.userData.metalRough;
+  if (mr) { const mc = document.createElement('canvas'); mc.width = c.width; mc.height = c.height; const mg = mc.getContext('2d');
+    mg.drawImage(mr.image, 0, 0, c.width, c.height); metal = mg.getImageData(0, 0, c.width, c.height).data; }
+  for (let i = 0; i < a.length; i += 4) {           // only neutral (black/grey/white) pixels flip; gold & silver tint stay
+    if (metal && metal[i+2] > 128) continue;
+    const r = a[i], gg = a[i+1], b = a[i+2], mx = Math.max(r, gg, b), mn = Math.min(r, gg, b);
+    if (mx - mn < 40) { const v = Math.round(18 + (255 - (r + gg + b) / 3) * 0.93); a[i] = a[i+1] = a[i+2] = v; }
+  }
+  g.putImageData(d, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.flipY = tex.flipY; t.colorSpace = tex.colorSpace; t.wrapS = tex.wrapS; t.wrapT = tex.wrapT;
+  t.anisotropy = 16; t.channel = tex.channel; t.userData.metalRough = mr; return t;
+}
+
+// white car: gold accents everywhere except the nose, which keeps the brushed silver (texture rect in 5000px space)
+const NOSE_RECT = [2150, 3900, 2900, 5000];
+const KEEP_DARK = [[4380, 950, 5000, 3450], [3300, 3380, 4350, 3960], [760, 560, 1220, 900], [2050, 0, 2960, 470]];   // + EA Sports panels (both sides)   // front wing, endplates, flaps: stay dark with white logos
+function buildWhiteLivery() {
+  const gold = rockyTex(invertLivery(liveryMat.userData.origMap || liveryA.map), ROCKY_BOXES.slice(2, 4)), W = gold.image.width, H = gold.image.height, k = W / 5000;
+  const g = gold.image.getContext('2d');
+  const sil = document.createElement('canvas'); sil.width = W; sil.height = H; const sg = sil.getContext('2d'); sg.drawImage(liveryA.map.image, 0, 0, W, H);
+  const mr0 = liveryA.mm.image, mc = document.createElement('canvas'); mc.width = W; mc.height = H; const mg = mc.getContext('2d');
+  mg.fillStyle = 'rgb(0,150,10)'; mg.fillRect(0, 0, W, H);                      // satin paint everywhere
+  const [x0, y0, x1, y1] = NOSE_RECT.map(v => Math.round(v * k)), w = x1 - x0, h = y1 - y0;
+  const src = mg.createImageData(w, h); const tmp = document.createElement('canvas'); tmp.width = W; tmp.height = H;
+  const tg = tmp.getContext('2d'); tg.drawImage(mr0, 0, 0, W, H); const m = tg.getImageData(x0, y0, w, h).data;
+  const gd = g.getImageData(x0, y0, w, h), sd = sg.getImageData(x0, y0, w, h).data, md = mg.getImageData(x0, y0, w, h);
+  for (let i = 0; i < m.length; i += 4) if (m[i+2] > 128) {                       // metal pixels in the nose -> silver
+    gd.data[i] = sd[i]; gd.data[i+1] = sd[i+1]; gd.data[i+2] = sd[i+2]; md.data[i+1] = m[i+1]; md.data[i+2] = 255; }
+  g.putImageData(gd, x0, y0); mg.putImageData(md, x0, y0); gold.needsUpdate = true;
+  for (const r of KEEP_DARK) { const [a0, b0, a1, b1] = r.map(v => Math.round(v * k));
+    g.drawImage(liveryA.map.image, a0 / (W / liveryA.map.image.width), b0 / (H / liveryA.map.image.height), (a1 - a0) / (W / liveryA.map.image.width), (b1 - b0) / (H / liveryA.map.image.height), a0, b0, a1 - a0, b1 - b0); }
+  const mr = new THREE.CanvasTexture(mc); mr.flipY = gold.flipY; mr.wrapS = gold.wrapS; mr.wrapT = gold.wrapT; mr.channel = gold.channel; mr.anisotropy = 16;
+  return { map: gold, mr };
+}
+carBtn.addEventListener('click', () => {
+  if (!liveryMat) { carRef?.traverse(o => { if (!liveryMat && o.isMesh && o.material?.name === 'livery') liveryMat = o.material; }); }
+  if (liveryMat && !liveryMat.userData.shared) { liveryMat.userData.shared = true;   // make every livery mesh use this one material
+    carRef.traverse(o => { if (o.isMesh && o.material?.name === 'livery') o.material = liveryMat; }); }
+  if (!liveryMat?.map) return;
+  // black car = brushed-silver accents; white car = original gold accents (non-metal paint)
+  liveryA ??= { map: liveryMat.map, mm: liveryMat.metalnessMap, rm: liveryMat.roughnessMap, met: liveryMat.metalness, rough: liveryMat.roughness, env: liveryMat.envMapIntensity };
+  liveryB ??= buildWhiteLivery();
+  carInverted = !carInverted;
+  if (carInverted) { liveryMat.map = liveryB.map; liveryMat.metalnessMap = liveryB.mr; liveryMat.roughnessMap = liveryB.mr;
+    liveryMat.metalness = 1; liveryMat.roughness = 1; liveryMat.envMapIntensity = liveryA.env; liveryMat.clearcoat = 0; }
+  else { liveryMat.map = liveryA.map; liveryMat.metalnessMap = liveryA.mm; liveryMat.roughnessMap = liveryA.rm;
+    liveryMat.metalness = liveryA.met; liveryMat.roughness = liveryA.rough; liveryMat.envMapIntensity = liveryA.env; liveryMat.clearcoat = 1; }
+  liveryMat.needsUpdate = true;
+  carBtn.textContent = carBtn.dataset[carInverted ? 'b' : 'a'];
+});
+
+/* ---------- ground graphic: navy strip with glowing, motion-blurred lettering that scrolls with the car ---------- */
+const GROUND_TEXT = 'APXGP', TILE_LEN = 14;    // world units per repeat of the lettering
+const GROUND_SPEED = 0.3;   // visual scroll rate vs car speed (1 = physically matched, lower = readable lettering)
+const groundTex = (() => {
+  // white track in the middle (transparent -> page background), blue stripe with glowing lettering on each side
+  const W = 1024, H = 2048, BAND = 200, c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
+  for (const x0 of [0, W - BAND]) {
+    g.fillStyle = '#23286a'; g.fillRect(x0, 0, BAND, H);                             // deep navy stripe
+    for (let i = 0; i < 5000; i++) { g.fillStyle = `rgba(255,255,255,${Math.random() * 0.04})`; g.fillRect(x0 + Math.random() * BAND, Math.random() * H, 2, 2); }
+    g.fillStyle = '#f4f4f0'; g.fillRect(x0 === 0 ? BAND - 14 : x0, 0, 14, H);       // white line on the track side of each stripe
+    // lettering runs along the stripe; streak trails toward the front so it reads as motion
+    g.save(); g.translate(x0 + BAND / 2 + (x0 === 0 ? -6 : 6), H * 0.5); g.rotate(x0 === 0 ? -Math.PI / 2 : Math.PI / 2);
+    g.font = '800 112px "Helvetica Neue", Helvetica, Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    const dir = x0 === 0 ? -1 : 1;
+    for (let k = 24; k >= 1; k--) { g.globalAlpha = 0.06 * (1 - k / 25); g.fillStyle = '#d9a441'; g.fillText(GROUND_TEXT, dir * k * 7, 0); }
+    g.globalAlpha = 1; g.shadowColor = 'rgba(255,196,90,0.95)'; g.shadowBlur = 22;
+    g.fillStyle = '#fff4dc'; g.fillText(GROUND_TEXT, 0, 0); g.shadowBlur = 8; g.fillText(GROUND_TEXT, 0, 0);
+    g.restore();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; return t;
+})();
+const groundFade = (() => { const c = document.createElement('canvas'); c.width = 4; c.height = 256; const g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, 256); gr.addColorStop(0, '#000'); gr.addColorStop(0.2, '#fff'); gr.addColorStop(0.8, '#fff'); gr.addColorStop(1, '#000');
+  g.fillStyle = gr; g.fillRect(0, 0, 4, 256); return new THREE.CanvasTexture(c); })();   // soft fade at both ends of the strip
+const STRIP_W = 7.5, STRIP_L = 42;
+groundTex.repeat.set(1, STRIP_L / TILE_LEN);
+const groundMat = new THREE.MeshBasicMaterial({ map: groundTex, alphaMap: groundFade, transparent: true, depthWrite: false, toneMapped: false });
+// ribbon that follows the car's turning arc (rebuilt when the steering changes)
+const SEGS = 120, groundGeo = new THREE.BufferGeometry();
+const gPos = new Float32Array((SEGS + 1) * 2 * 3), gUv = new Float32Array((SEGS + 1) * 2 * 2), gIdx = [];
+for (let i = 0; i <= SEGS; i++) { const v = 1 - i / SEGS; gUv.set([0, v, 1, v], i * 4);
+  if (i < SEGS) { const a = i * 2; gIdx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); } }
+groundGeo.setAttribute('position', new THREE.BufferAttribute(gPos, 3)); groundGeo.setAttribute('uv', new THREE.BufferAttribute(gUv, 2)); groundGeo.setIndex(gIdx);
+let groundK = NaN;
+function bendGround(k) {                          // k = curvature (1/turn radius); + bends toward +x
+  if (Math.abs(k - groundK) < 1e-4) return; groundK = k;
+  for (let i = 0; i <= SEGS; i++) {
+    const sArc = (i / SEGS - 0.5) * STRIP_L, phi = k * sArc;                 // arc length along the centre line (rear -> front)
+    const cx = Math.abs(k) < 1e-6 ? 0 : (1 - Math.cos(phi)) / k, cz = Math.abs(k) < 1e-6 ? sArc : Math.sin(phi) / k;
+    const nx = Math.cos(phi), nz = -Math.sin(phi);                           // sideways direction at this point
+    gPos.set([cx - nx * STRIP_W / 2, 0, cz - nz * STRIP_W / 2, cx + nx * STRIP_W / 2, 0, cz + nz * STRIP_W / 2], i * 6);
+  }
+  groundGeo.attributes.position.needsUpdate = true; groundGeo.computeBoundingSphere();
+}
+bendGround(0);
+const ground = new THREE.Mesh(groundGeo, groundMat);
+groundMat.side = THREE.DoubleSide; ground.position.y = 0.003; ground.renderOrder = -1;
+// scene.add(ground);   // side stripes hidden for now
+let groundDist = 0;
+function updateGround(dt) {
+  ground.rotation.y = heading;                       // strip stays lined up with the car
+  bendGround(Math.tan(steerA) * 0.35 / (2.4 * carScale));   // same curve the car is driving (matches drive())
+  groundDist += speed * dt * GROUND_SPEED;
+  groundTex.offset.y = -(groundDist / TILE_LEN) % 1;  // lettering slides back under the car as it drives
+}
+const clock = new THREE.Clock();
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  drive(dt); updateGround(dt);
+  controls.update();
+  renderer.render(scene, camera);
+}
+// only render while visible: saves battery/GPU when the tab is hidden or the car is scrolled out of view
+let onScreen = true;
+const setRunning = () => { const run = onScreen && !document.hidden; renderer.setAnimationLoop(run ? frame : null); if (run) clock.getDelta(); };
+document.addEventListener('visibilitychange', setRunning);
+new IntersectionObserver(([e]) => { onScreen = e.isIntersecting; setRunning(); }).observe(renderer.domElement);
+setRunning();
+// DEV: save a poster still of the default view (shown instantly while the 3D loads)
+window.__poster = async () => { renderer.setSize(1600, 900, false); camera.aspect = 16 / 9; camera.updateProjectionMatrix(); renderer.render(scene, camera);
+  const blob = await new Promise(r => renderer.domElement.toBlob(r, 'image/webp', 0.85)); await fetch('/__bake/poster.webp', { method: 'POST', body: blob });
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); return (blob.size / 1e3).toFixed(0) + 'KB'; };
+addEventListener('resize', () => { camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+</script>
+</body>
+</html>

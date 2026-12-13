@@ -623,7 +623,7 @@ const EMBED = new URLSearchParams(location.search).has('embed');
 if (EMBED) { controls.enableZoom = false; controls.minPolarAngle = THREE.MathUtils.degToRad(74); controls.maxPolarAngle = THREE.MathUtils.degToRad(88);   // no top-down view: it would clip in a short tile
   document.documentElement.classList.add('embed'); fitEmbed(); }
 // embed: keep a fixed horizontal field of view so the car fills the tile's width whatever its shape
-function fitEmbed() { if (!EMBED) return; const H = THREE.MathUtils.degToRad(27); camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(H / 2) / camera.aspect)); camera.updateProjectionMatrix(); }
+function fitEmbed() { if (!EMBED) return; const H = THREE.MathUtils.degToRad(23); camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(H / 2) / camera.aspect)); camera.updateProjectionMatrix(); }
 const bgBtn = document.createElement('button');   // background toggle button removed from the page; still used once to switch to white
 bgBtn.addEventListener('click', () => {
   const light = document.body.classList.toggle('light');

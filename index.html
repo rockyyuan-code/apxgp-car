@@ -620,7 +620,8 @@ window.__rear = (back = 1.2) => { let L; carRef.traverse(o => { if (o.isMesh && 
 controls.addEventListener('start', () => controls.autoRotate = false);
 // embed mode (?embed): inside an iframe on another site, don't hijack page scroll and hide the loading text
 const EMBED = new URLSearchParams(location.search).has('embed');
-if (EMBED) { controls.enableZoom = false; document.documentElement.classList.add('embed'); fitEmbed(); }
+if (EMBED) { controls.enableZoom = false; controls.minPolarAngle = THREE.MathUtils.degToRad(74); controls.maxPolarAngle = THREE.MathUtils.degToRad(88);   // no top-down view: it would clip in a short tile
+  document.documentElement.classList.add('embed'); fitEmbed(); }
 // embed: keep a fixed horizontal field of view so the car fills the tile's width whatever its shape
 function fitEmbed() { if (!EMBED) return; const H = THREE.MathUtils.degToRad(27); camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(H / 2) / camera.aspect)); camera.updateProjectionMatrix(); }
 const bgBtn = document.createElement('button');   // background toggle button removed from the page; still used once to switch to white
